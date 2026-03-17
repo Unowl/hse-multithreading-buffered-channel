@@ -2,9 +2,11 @@
 
 #include <condition_variable>
 #include <cstddef>
+#include <memory>
 #include <mutex>
 #include <optional>
 #include <stdexcept>
+#include <type_traits>
 #include <vector>
 
 template <class T>
@@ -17,6 +19,14 @@ public:
         buffer_.resize(capacity_);
     }
 
+    ~BufferedChannel() {
+        while (size_ != 0) {
+            std::destroy_at(SlotAt(head_));
+            head_ = (head_ + 1) % capacity_;
+            --size_;
+        }
+    }
+
     void Send(const T& value) {
         std::unique_lock lock(mutex_);
         not_full_.wait(lock, [this]() {
@@ -25,7 +35,7 @@ public:
         if (closed_) {
             throw std::runtime_error("channel is closed");
         }
-        buffer_[tail_] = value;
+        std::construct_at(SlotAt(tail_), value);
         tail_ = (tail_ + 1) % capacity_;
         ++size_;
         lock.unlock();
@@ -41,8 +51,8 @@ public:
             return std::nullopt;
         }
 
-        std::optional<T> value(std::move(buffer_[head_]));
-        buffer_[head_].reset();
+        std::optional<T> value(std::move(*SlotAt(head_)));
+        std::destroy_at(SlotAt(head_));
         head_ = (head_ + 1) % capacity_;
         --size_;
         lock.unlock();
@@ -59,8 +69,14 @@ public:
     }
 
 private:
+    using Storage = std::aligned_storage_t<sizeof(T), alignof(T)>;
+
+    T* SlotAt(std::size_t index) {
+        return reinterpret_cast<T*>(&buffer_[index]);
+    }
+
     const std::size_t capacity_;
-    std::vector<std::optional<T>> buffer_;
+    std::vector<Storage> buffer_;
     std::size_t head_ = 0;
     std::size_t tail_ = 0;
     std::size_t size_ = 0;
